@@ -1,0 +1,1692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QuickDrop | Instant Phone ↔ Tablet Sync</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Secondary Cloud Transport: MQTT over Secure WebSockets -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #F4F7FB;
+            color: #0F172A;
+        }
+
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.4);
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(100, 116, 139, 0.6);
+        }
+
+        @keyframes pulse-ring {
+            0% { transform: scale(0.85); opacity: 0.85; }
+            100% { transform: scale(2.3); opacity: 0; }
+        }
+        .pulse-dot::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: 9999px;
+            background-color: inherit;
+            animation: pulse-ring 1.6s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+
+        @keyframes slideInFlash {
+            0% { opacity: 0; transform: translateY(-10px); background-color: #eff6ff; }
+            55% { opacity: 1; transform: translateY(0); background-color: #dbeafe; }
+            100% { opacity: 1; transform: translateY(0); background-color: #ffffff; }
+        }
+        .animate-incoming {
+            animation: slideInFlash 0.65s ease-out forwards;
+        }
+
+        /* Premium Spring-Physics Pop-Up Animation */
+        @keyframes popupSpringIn {
+            0% {
+                opacity: 0;
+                transform: translate3d(0, -32px, 0) scale(0.9);
+            }
+            100% {
+                opacity: 1;
+                transform: translate3d(0, 0, 0) scale(1);
+            }
+        }
+        @keyframes popupSpringOut {
+            0% {
+                opacity: 1;
+                transform: translate3d(0, 0, 0) scale(1);
+            }
+            100% {
+                opacity: 0;
+                transform: translate3d(0, -24px, 0) scale(0.94);
+            }
+        }
+        @keyframes popupProgressShrink {
+            from { width: 100%; }
+            to { width: 0%; }
+        }
+        .popup-enter {
+            animation: popupSpringIn 0.52s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+        }
+        .popup-exit {
+            animation: popupSpringOut 0.28s cubic-bezier(0.4, 0, 1, 1) forwards;
+        }
+        .popup-timer-bar {
+            animation: popupProgressShrink 5s linear forwards;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-blue-600 selection:text-white">
+
+    <!-- Top Frosted Glass Header -->
+    <header class="sticky top-0 z-30 backdrop-blur-md bg-white/90 border-b border-slate-200/90">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+            <!-- Brand & Live Cloud + Pairing Badges -->
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-600/25 shrink-0">
+                    <i data-lucide="zap" class="w-5 h-5 fill-current"></i>
+                </div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h1 class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900">QuickDrop</h1>
+                        <span id="pairing-pill" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                            <i data-lucide="smartphone" class="w-3 h-3"></i>
+                            <span id="pairing-text">1 Device Ready</span>
+                        </span>
+                    </div>
+                    <!-- Live Dual-Transport Cloud Indicator -->
+                    <div class="flex items-center gap-1.5 text-xs text-slate-600 truncate mt-0.5">
+                        <span id="status-dot" class="relative w-2 h-2 rounded-full bg-amber-500 pulse-dot shrink-0"></span>
+                        <span id="status-text" class="font-medium truncate">Connecting 100H Cloud...</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Header Controls: 100H Session Timer, Sound Toggle, Test Ping -->
+            <div class="flex items-center gap-2 shrink-0">
+                <div title="Auto-healing 100-hour persistent link" class="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                    <i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-600"></i>
+                    <span>100H Link:</span>
+                    <span id="session-uptime-text" class="font-mono font-bold text-emerald-700">00h 00m / 100h</span>
+                </div>
+
+                <!-- Chime Sound Mute / Unmute -->
+                <button onclick="toggleSound()" id="sound-toggle-btn" title="Toggle notification sound" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-slate-700 transition">
+                    <i id="sound-icon" data-lucide="volume-2" class="w-4 h-4 text-blue-600"></i>
+                </button>
+
+                <!-- Test Ping SQL Button -->
+                <button onclick="sendTestPing()" title="Send a sample SQL query to verify instant delivery" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-xs sm:text-sm font-semibold shadow-sm shadow-blue-600/20 transition">
+                    <i data-lucide="radio" class="w-4 h-4"></i>
+                    <span>Test Ping</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Mobile-First Workspace -->
+    <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+        <!-- LEFT COLUMN: Direct Room Code + Join Input + Composer + Files (5 cols) -->
+        <div class="lg:col-span-5 space-y-5">
+
+            <!-- 1. DIRECT ROOM PAIRING CARD (Immediate 0ms 6-Digit Room Code + Join Box) -->
+            <section class="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+                <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="link-2" class="w-4 h-4 text-blue-600"></i>
+                        <h2 class="font-bold text-sm text-slate-900">Direct Room Pairing</h2>
+                    </div>
+                    <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                        <span>100H Auto-Stay</span>
+                    </span>
+                </div>
+
+                <div class="p-5 space-y-5">
+                    <!-- YOUR ACTIVE ROOM CODE (Always immediately visible in bold blue digits) -->
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">YOUR ACTIVE ROOM CODE</span>
+                            <button type="button" onclick="generateNewRoom()" class="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-blue-600 transition">
+                                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                                <span>New Code</span>
+                            </button>
+                        </div>
+
+                        <div class="flex items-center justify-between gap-2">
+                            <div
+                                id="display-room-code"
+                                onclick="copyRoomCode()"
+                                title="Tap to copy 6-digit room code"
+                                class="cursor-pointer select-all font-mono text-3xl sm:text-4xl font-extrabold tracking-[0.22em] text-blue-600 leading-none py-1"
+                            >482915</div>
+                            <button
+                                type="button"
+                                onclick="copyRoomCode()"
+                                class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-slate-200 hover:border-blue-300 text-xs font-bold shadow-2xs active:scale-95 shrink-0 transition"
+                            >
+                                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                                <span>Copy Code</span>
+                            </button>
+                        </div>
+
+                        <p class="text-xs text-slate-500 leading-relaxed">
+                            Enter this 6-digit code on your other device, or enter your other device's code below to link instantly:
+                        </p>
+                    </div>
+
+                    <!-- JOIN OTHER DEVICE'S ROOM -->
+                    <div class="space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <label for="direct-join-input" class="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                                JOIN OTHER DEVICE'S ROOM
+                            </label>
+                            <span class="text-[11px] font-medium text-slate-400">6-digit code</span>
+                        </div>
+
+                        <div class="flex flex-col sm:flex-row gap-2.5">
+                            <input
+                                id="direct-join-input"
+                                type="text"
+                                inputmode="numeric"
+                                pattern="[0-9]*"
+                                maxlength="6"
+                                autocomplete="off"
+                                placeholder="Enter 6-digit code"
+                                class="flex-1 rounded-xl bg-white border-2 border-slate-200 focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 px-4 py-3 font-mono text-xl font-bold tracking-[0.25em] text-center text-slate-900 placeholder:text-slate-400 placeholder:tracking-normal placeholder:font-sans placeholder:text-sm outline-none transition"
+                            />
+                            <button
+                                type="button"
+                                onclick="joinRoomFromHome()"
+                                class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white font-bold text-sm shadow-sm shadow-blue-600/20 shrink-0 transition"
+                            >
+                                <i data-lucide="plug-zap" class="w-4 h-4"></i>
+                                <span>Connect Devices</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Mobile 100H Session Bar -->
+                    <div class="md:hidden flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                        <span class="font-semibold text-emerald-800 flex items-center gap-1.5">
+                            <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+                            <span>100H Persistent Session</span>
+                        </span>
+                        <span id="mobile-uptime-text" class="font-mono font-bold text-emerald-700">00h 00m / 100h</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. SEND TEXT, SQL & CODE CARD -->
+            <section class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="terminal" class="w-4 h-4 text-blue-600"></i>
+                        <h2 class="font-bold text-sm text-slate-900">Send Text, SQL & Code</h2>
+                    </div>
+                    <!-- Mode Selector Pills -->
+                    <div class="flex items-center bg-slate-100 p-0.5 rounded-lg text-xs">
+                        <button type="button" onclick="setSnippetType('AUTO')" id="type-AUTO" class="type-btn px-2 py-1 rounded-md font-bold bg-white text-blue-600 shadow-2xs transition">Auto</button>
+                        <button type="button" onclick="setSnippetType('SQL')" id="type-SQL" class="type-btn px-2 py-1 rounded-md font-medium text-slate-600 hover:text-slate-900 transition">SQL</button>
+                        <button type="button" onclick="setSnippetType('CODE')" id="type-CODE" class="type-btn px-2 py-1 rounded-md font-medium text-slate-600 hover:text-slate-900 transition">Code</button>
+                        <button type="button" onclick="setSnippetType('TEXT')" id="type-TEXT" class="type-btn px-2 py-1 rounded-md font-medium text-slate-600 hover:text-slate-900 transition">Text</button>
+                    </div>
+                </div>
+
+                <div class="relative">
+                    <textarea
+                        id="snippet-input"
+                        rows="5"
+                        placeholder="Paste SQL query, code snippet, or text here...&#10;Example: SELECT id, name FROM orders WHERE status = 'PAID';"
+                        class="w-full rounded-xl bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-600/15 p-3.5 pb-11 font-mono text-xs sm:text-sm text-slate-900 leading-relaxed placeholder:text-slate-400 outline-none resize-y transition"
+                    ></textarea>
+                    <!-- Paste & Clear Helper Buttons -->
+                    <div class="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                        <button type="button" onclick="clearSnippetInput()" title="Clear box" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-medium text-slate-600 transition">
+                            Clear
+                        </button>
+                        <button type="button" onclick="pasteFromClipboard()" title="Paste from clipboard" class="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-xs font-semibold text-blue-700 flex items-center gap-1 shadow-2xs transition">
+                            <i data-lucide="clipboard-paste" class="w-3.5 h-3.5"></i>
+                            <span>Paste</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between gap-3">
+                    <span class="text-[11px] text-slate-400 hidden sm:inline">Shortcut: <kbd class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-600">Ctrl + Enter</kbd></span>
+                    <button
+                        type="button"
+                        onclick="sendTextSnippet()"
+                        id="send-btn"
+                        class="w-full sm:w-auto ml-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-bold shadow-sm shadow-blue-600/20 transition"
+                    >
+                        <i data-lucide="send" class="w-4 h-4"></i>
+                        <span>Send Instantly</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- 3. SEND FILES (UP TO 5MB) CARD -->
+            <section class="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="file-up" class="w-4 h-4 text-blue-600"></i>
+                        <h2 class="font-bold text-sm text-slate-900">Send Files (Up to 5 MB)</h2>
+                    </div>
+                    <span class="text-[11px] font-medium text-slate-500">.sql, .json, .csv, .pdf, .zip, images</span>
+                </div>
+
+                <label
+                    id="drop-zone"
+                    for="file-input"
+                    class="flex flex-col items-center justify-center w-full h-32 rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/80 hover:bg-blue-50/40 cursor-pointer transition group"
+                >
+                    <div class="flex flex-col items-center justify-center pt-3 pb-4 text-center px-4">
+                        <div class="w-10 h-10 rounded-full bg-blue-100/80 text-blue-600 flex items-center justify-center mb-2 group-hover:scale-110 transition">
+                            <i data-lucide="upload-cloud" class="w-5 h-5"></i>
+                        </div>
+                        <p class="text-xs sm:text-sm font-bold text-slate-800">
+                            Tap to select files or drag & drop
+                        </p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">
+                            Transfers directly to your other device in &lt;1s
+                        </p>
+                    </div>
+                    <input id="file-input" type="file" class="hidden" multiple onchange="handleFileSelect(event)" />
+                </label>
+
+                <!-- Chunked Transfer Progress Indicator -->
+                <div id="transfer-progress-box" class="hidden p-3 rounded-xl bg-blue-50 border border-blue-200 space-y-1.5">
+                    <div class="flex items-center justify-between text-xs font-bold text-blue-800">
+                        <span id="transfer-progress-label" class="truncate max-w-[75%]">Transferring file...</span>
+                        <span id="transfer-progress-pct">0%</span>
+                    </div>
+                    <div class="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
+                        <div id="transfer-progress-bar" class="h-full bg-blue-600 rounded-full transition-all duration-150" style="width: 0%"></div>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <!-- RIGHT COLUMN: LIVE SHARED FEED (7 cols) -->
+        <section class="lg:col-span-7 flex flex-col bg-white rounded-2xl border border-slate-200/90 shadow-xs min-h-[500px] lg:min-h-[calc(100vh-7rem)]">
+            <!-- Feed Header -->
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                    <h2 class="font-bold text-base text-slate-900">Live Shared Feed</h2>
+                    <span id="item-count-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
+                        0 items
+                    </span>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <!-- Filter Pills -->
+                    <div class="flex items-center bg-slate-100 p-0.5 rounded-lg text-xs">
+                        <button type="button" onclick="setFeedFilter('ALL')" id="filter-ALL" class="filter-btn px-2.5 py-1 rounded-md font-bold bg-white text-slate-900 shadow-2xs transition">All</button>
+                        <button type="button" onclick="setFeedFilter('CODE')" id="filter-CODE" class="filter-btn px-2.5 py-1 rounded-md font-medium text-slate-600 transition">SQL / Code</button>
+                        <button type="button" onclick="setFeedFilter('FILE')" id="filter-FILE" class="filter-btn px-2.5 py-1 rounded-md font-medium text-slate-600 transition">Files</button>
+                    </div>
+
+                    <!-- Clear Feed Button -->
+                    <button type="button" onclick="confirmClearFeed()" title="Clear history in this room" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                        <span>Clear</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Feed Items List -->
+            <div id="feed-container" class="flex-1 p-4 sm:p-5 space-y-4 overflow-y-auto max-h-[75vh] lg:max-h-[calc(100vh-11.5rem)]">
+                <!-- Empty State -->
+                <div id="empty-state" class="h-full min-h-[340px] flex flex-col items-center justify-center text-center px-6 py-10">
+                    <div class="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-4">
+                        <i data-lucide="arrow-left-right" class="w-7 h-7"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-slate-900">Ready for Instant Device Sync</h3>
+                    <p class="text-xs sm:text-sm text-slate-500 max-w-md mt-1.5 leading-relaxed">
+                        Enter Room Code <strong id="empty-room-hint" class="font-mono text-blue-600 font-bold">482915</strong> on your other device. Any SQL, code, text, or file sent from either device will appear here in &lt;1 second.
+                    </p>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Custom Clear Confirmation Modal -->
+    <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+        <div class="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+            <div class="flex items-center gap-3 text-rose-600">
+                <div class="w-10 h-10 rounded-full bg-rose-50 flex items-center justify-center shrink-0">
+                    <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h3 class="font-bold text-slate-900 text-base">Clear Shared Feed?</h3>
+                    <p class="text-xs text-slate-500 mt-0.5">This clears the local feed history on this device.</p>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+                <button type="button" onclick="closeConfirmModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200 transition">
+                    Cancel
+                </button>
+                <button type="button" onclick="executeClearFeed()" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition">
+                    Yes, Clear
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Top Frosted-Glass Spring Pop-Up Notification Stack -->
+    <div id="popup-stack" class="fixed top-20 right-4 left-4 sm:left-auto sm:right-6 z-50 flex flex-col gap-3 sm:w-96 pointer-events-none"></div>
+
+    <!-- DUAL-TRANSPORT CLOUD ENGINE (HTTPS ntfy.sh SSE + MQTT WSS + BroadcastChannel) -->
+    <script>
+        // --- 1. Immediate 0ms Room Code Bootstrap (Runs Before Any Network Call) ---
+        function generateSixDigitCode() {
+            return Math.floor(100000 + Math.random() * 900000).toString();
+        }
+
+        function resolveInitialRoomCode() {
+            try {
+                const urlParams = new URLSearchParams(window.location.search);
+                const paramRoom = urlParams.get('room');
+                if (paramRoom && /^[0-9]{6}$/.test(paramRoom.trim())) {
+                    return paramRoom.trim();
+                }
+            } catch (e) {}
+
+            try {
+                const savedRoom = localStorage.getItem('quickdrop_active_room');
+                if (savedRoom && /^[0-9]{6}$/.test(savedRoom)) {
+                    return savedRoom;
+                }
+            } catch (e) {}
+
+            return generateSixDigitCode();
+        }
+
+        let currentRoomCode = resolveInitialRoomCode();
+        try {
+            localStorage.setItem('quickdrop_active_room', currentRoomCode);
+        } catch (e) {}
+
+        // Immediately paint the 6-digit code in the DOM at 0ms
+        document.getElementById('display-room-code').textContent = currentRoomCode;
+        document.getElementById('empty-room-hint').textContent = currentRoomCode;
+
+        // --- 2. Device Identity & Global State ---
+        const isTablet = /iPad|Tablet|PlayBook|Silk/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const isMobile = /Android|webOS|iPhone|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+        const deviceLabel = isTablet ? "Tablet" : (isMobile ? "Phone" : "Desktop/Tablet");
+        const clientId = "qd_" + Math.random().toString(36).substring(2, 10) + "_" + Date.now().toString(36);
+
+        const HUNDRED_HOURS_MS = 100 * 60 * 60 * 1000;
+        const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB limit
+        const CHUNK_SIZE = 160 * 1024; // 160 KB chunks for ultra-reliable HTTPS & MQTT transport
+
+        let sessionStartMs = Date.now();
+        let selectedSnippetType = "AUTO";
+        let currentFeedFilter = "ALL";
+        let feedItems = [];
+        let processedMsgIds = new Set();
+        let activePeers = new Map(); // peerId -> { device, lastSeen }
+        let incomingFileBuffers = new Map();
+        let soundEnabled = true;
+        try {
+            soundEnabled = localStorage.getItem('quickdrop_sound') !== 'false';
+        } catch (e) {}
+
+        // Transport handles
+        let ntfyEventSource = null;
+        let isNtfyConnected = false;
+        let mqttClient = null;
+        let isMqttConnected = false;
+        let localChannel = null;
+        let heartbeatInterval = null;
+        let uptimeInterval = null;
+
+        lucide.createIcons();
+        updateSoundIcon();
+
+        // --- 3. 100-Hour Session Timer & URL/Storage Sync ---
+        function initSessionAndHistory() {
+            try {
+                const url = new URL(window.location.href);
+                url.searchParams.set('room', currentRoomCode);
+                window.history.replaceState({}, '', url);
+            } catch (e) {}
+
+            try {
+                const savedStart = parseInt(localStorage.getItem(`quickdrop_session_start_${currentRoomCode}`), 10);
+                if (savedStart && (Date.now() - savedStart) < HUNDRED_HOURS_MS) {
+                    sessionStartMs = savedStart;
+                } else {
+                    sessionStartMs = Date.now();
+                    localStorage.setItem(`quickdrop_session_start_${currentRoomCode}`, String(sessionStartMs));
+                }
+            } catch (e) {
+                sessionStartMs = Date.now();
+            }
+
+            loadRoomHistory();
+            startUptimeTracker();
+        }
+
+        function startUptimeTracker() {
+            if (uptimeInterval) clearInterval(uptimeInterval);
+            const refreshTimer = () => {
+                const elapsed = Math.max(0, Date.now() - sessionStartMs);
+                const totalMins = Math.floor(elapsed / 60000);
+                const hrs = String(Math.min(100, Math.floor(totalMins / 60))).padStart(2, '0');
+                const mins = String(totalMins % 60).padStart(2, '0');
+                const label = `${hrs}h ${mins}m / 100h`;
+
+                const desktopEl = document.getElementById('session-uptime-text');
+                const mobileEl = document.getElementById('mobile-uptime-text');
+                if (desktopEl) desktopEl.textContent = label;
+                if (mobileEl) mobileEl.textContent = label;
+            };
+            refreshTimer();
+            uptimeInterval = setInterval(refreshTimer, 30000);
+        }
+
+        function loadRoomHistory() {
+            try {
+                const raw = localStorage.getItem(`quickdrop_feed_${currentRoomCode}`);
+                feedItems = raw ? JSON.parse(raw) : [];
+                feedItems.forEach(item => processedMsgIds.add(item.id));
+            } catch (e) {
+                feedItems = [];
+            }
+            renderFeed();
+        }
+
+        function saveRoomHistory() {
+            try {
+                const slimItems = feedItems.slice(0, 45).map(item => {
+                    if (item.kind === 'FILE' && item.fileData && item.fileData.length > 600 * 1024) {
+                        return { ...item, fileData: null, expiredBlob: true };
+                    }
+                    return item;
+                });
+                localStorage.setItem(`quickdrop_feed_${currentRoomCode}`, JSON.stringify(slimItems));
+            } catch (e) {}
+        }
+
+        // --- 4. Unbreakable Dual-Transport Cloud Engine (HTTPS ntfy.sh + MQTT WSS + BroadcastChannel) ---
+        function getNtfyTopicName(code) {
+            return `quickdrop-rk-v1-${code}`;
+        }
+
+        function getMqttTopicName(code) {
+            return `quickdrop/v2/room/${code}`;
+        }
+
+        function connectAllTransports() {
+            // Reset peer map when switching rooms
+            activePeers.clear();
+            updatePairingBadge();
+
+            connectPrimaryHttpsStream();
+            connectSecondaryMqttStream();
+            connectLocalBroadcastChannel();
+            startPresenceHeartbeat();
+        }
+
+        // Primary Transport: HTTPS Pub/Sub via ntfy.sh (Port 443, immune to WebSocket/NAT blocks)
+        function connectPrimaryHttpsStream() {
+            if (ntfyEventSource) {
+                try { ntfyEventSource.close(); } catch (e) {}
+                ntfyEventSource = null;
+            }
+            isNtfyConnected = false;
+            updateCloudStatusUI();
+
+            const topic = getNtfyTopicName(currentRoomCode);
+            const streamUrl = `https://ntfy.sh/${topic}/json`;
+
+            try {
+                ntfyEventSource = new EventSource(streamUrl);
+
+                ntfyEventSource.onopen = () => {
+                    isNtfyConnected = true;
+                    updateCloudStatusUI();
+                    announceDevicePresence("DEVICE_JOINED");
+                };
+
+                ntfyEventSource.onmessage = (event) => {
+                    if (!event || !event.data) return;
+                    try {
+                        const envelope = JSON.parse(event.data);
+                        if (envelope.event === "message" && envelope.message) {
+                            const payload = JSON.parse(envelope.message);
+                            handleIncomingPayload(payload);
+                        }
+                    } catch (err) {}
+                };
+
+                ntfyEventSource.onerror = () => {
+                    isNtfyConnected = false;
+                    updateCloudStatusUI();
+                    // EventSource automatically reconnects, plus we reinforce on visibilitychange
+                };
+            } catch (err) {
+                console.warn("EventSource init fallback:", err);
+            }
+        }
+
+        // Secondary Simultaneous Transport: MQTT over Secure WebSocket
+        function connectSecondaryMqttStream() {
+            if (mqttClient) {
+                try { mqttClient.end(true); } catch (e) {}
+                mqttClient = null;
+            }
+            isMqttConnected = false;
+
+            if (typeof mqtt === 'undefined') return;
+
+            try {
+                mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt", {
+                    clientId: clientId,
+                    clean: true,
+                    connectTimeout: 7000,
+                    reconnectPeriod: 2000,
+                    keepalive: 25
+                });
+
+                mqttClient.on('connect', () => {
+                    isMqttConnected = true;
+                    updateCloudStatusUI();
+                    const topic = getMqttTopicName(currentRoomCode);
+                    mqttClient.subscribe(topic, { qos: 1 }, (err) => {
+                        if (!err) {
+                            announceDevicePresence("DEVICE_JOINED");
+                        }
+                    });
+                });
+
+                mqttClient.on('offline', () => {
+                    isMqttConnected = false;
+                    updateCloudStatusUI();
+                });
+
+                mqttClient.on('error', () => {
+                    isMqttConnected = false;
+                    updateCloudStatusUI();
+                });
+
+                mqttClient.on('message', (topic, messageBuffer) => {
+                    if (topic !== getMqttTopicName(currentRoomCode)) return;
+                    try {
+                        const payload = JSON.parse(messageBuffer.toString());
+                        handleIncomingPayload(payload);
+                    } catch (e) {}
+                });
+            } catch (e) {}
+        }
+
+        // Instant Same-Browser Multi-Tab Channel
+        function connectLocalBroadcastChannel() {
+            if (localChannel) {
+                try { localChannel.close(); } catch (e) {}
+            }
+            try {
+                localChannel = new BroadcastChannel(`quickdrop_local_${currentRoomCode}`);
+                localChannel.onmessage = (e) => {
+                    if (e && e.data) handleIncomingPayload(e.data);
+                };
+            } catch (e) {}
+        }
+
+        // Dual-Broadcast: Fires HTTPS POST (ntfy.sh), MQTT Publish, and BroadcastChannel simultaneously
+        async function broadcastToRoom(payload) {
+            if (!payload.id) {
+                payload.id = "pkt_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
+            }
+            payload.senderId = clientId;
+            payload.senderDevice = deviceLabel;
+            payload.timestamp = payload.timestamp || Date.now();
+
+            // 1. Local BroadcastChannel
+            if (localChannel) {
+                try { localChannel.postMessage(payload); } catch (e) {}
+            }
+
+            // 2. Secondary MQTT Publish
+            if (mqttClient && mqttClient.connected) {
+                try {
+                    mqttClient.publish(getMqttTopicName(currentRoomCode), JSON.stringify(payload), { qos: 1 });
+                } catch (e) {}
+            }
+
+            // 3. Primary HTTPS POST via ntfy.sh (Port 443)
+            const ntfyUrl = `https://ntfy.sh/${getNtfyTopicName(currentRoomCode)}`;
+            try {
+                const res = await fetch(ntfyUrl, {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok && !isNtfyConnected) {
+                    isNtfyConnected = true;
+                    updateCloudStatusUI();
+                }
+                return res.ok || isMqttConnected;
+            } catch (err) {
+                return isMqttConnected;
+            }
+        }
+
+        function announceDevicePresence(type = "HEARTBEAT") {
+            broadcastToRoom({
+                packetType: type,
+                id: `${type}_${clientId}_${Date.now()}`
+            });
+        }
+
+        function startPresenceHeartbeat() {
+            if (heartbeatInterval) clearInterval(heartbeatInterval);
+            heartbeatInterval = setInterval(() => {
+                announceDevicePresence("HEARTBEAT");
+
+                // Prune peers silent for > 55 seconds
+                const now = Date.now();
+                let changed = false;
+                for (const [peerId, info] of activePeers.entries()) {
+                    if (now - info.lastSeen > 55000) {
+                        activePeers.delete(peerId);
+                        changed = true;
+                    }
+                }
+                if (changed) updatePairingBadge();
+            }, 15000);
+        }
+
+        // Auto-recover immediately when phone/tablet screen unlocks or network returns
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                if (!ntfyEventSource || ntfyEventSource.readyState === EventSource.CLOSED) {
+                    connectPrimaryHttpsStream();
+                }
+                if (!mqttClient || !mqttClient.connected) {
+                    connectSecondaryMqttStream();
+                }
+                announceDevicePresence("HEARTBEAT");
+            }
+        });
+
+        window.addEventListener('online', () => {
+            connectPrimaryHttpsStream();
+            connectSecondaryMqttStream();
+        });
+
+        function updateCloudStatusUI() {
+            const dot = document.getElementById('status-dot');
+            const text = document.getElementById('status-text');
+            if (isNtfyConnected || isMqttConnected) {
+                dot.className = "relative w-2 h-2 rounded-full bg-emerald-500 pulse-dot shrink-0";
+                text.textContent = "100H Cloud Connected";
+                text.className = "font-semibold text-emerald-700 truncate";
+            } else {
+                dot.className = "relative w-2 h-2 rounded-full bg-amber-500 pulse-dot shrink-0";
+                text.textContent = "Connecting 100H Cloud...";
+                text.className = "font-medium text-slate-600 truncate";
+            }
+        }
+
+        function updatePairingBadge() {
+            const pill = document.getElementById('pairing-pill');
+            const text = document.getElementById('pairing-text');
+            const totalDevices = 1 + activePeers.size;
+            if (totalDevices >= 2) {
+                pill.className = "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200";
+                text.textContent = `${totalDevices} Devices Paired`;
+            } else {
+                pill.className = "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200";
+                text.textContent = `1 Device Ready`;
+            }
+        }
+
+        // --- 5. Handle Incoming Deduplicated Payloads ---
+        function handleIncomingPayload(payload) {
+            if (!payload || payload.senderId === clientId) return;
+
+            // Deduplicate across HTTPS ntfy.sh + MQTT WSS + BroadcastChannel
+            if (payload.id) {
+                if (processedMsgIds.has(payload.id)) return;
+                processedMsgIds.add(payload.id);
+                if (processedMsgIds.size > 400) {
+                    const first = processedMsgIds.values().next().value;
+                    processedMsgIds.delete(first);
+                }
+            }
+
+            // 1. Silent Heartbeat
+            if (payload.packetType === "HEARTBEAT") {
+                const isNew = !activePeers.has(payload.senderId);
+                activePeers.set(payload.senderId, {
+                    device: payload.senderDevice || "Device",
+                    lastSeen: Date.now()
+                });
+                if (isNew) {
+                    updatePairingBadge();
+                    announceDevicePresence("DEVICE_ACK");
+                }
+                return;
+            }
+
+            // 2. Peer Device Joined / Acknowledged
+            if (payload.packetType === "DEVICE_JOINED" || payload.packetType === "DEVICE_ACK") {
+                const isNewPeer = !activePeers.has(payload.senderId);
+                activePeers.set(payload.senderId, {
+                    device: payload.senderDevice || "Device",
+                    lastSeen: Date.now()
+                });
+                updatePairingBadge();
+
+                if (payload.packetType === "DEVICE_JOINED") {
+                    announceDevicePresence("DEVICE_ACK");
+                }
+
+                if (isNewPeer || payload.packetType === "DEVICE_JOINED") {
+                    playNotificationChime("connect");
+                    triggerPremiumPopup({
+                        category: "DEVICE CONNECTED",
+                        title: `${payload.senderDevice} Paired!`,
+                        subtitle: `Room ${currentRoomCode} synced for 100 hours.`,
+                        accent: "emerald",
+                        icon: "check-circle-2"
+                    });
+                }
+                return;
+            }
+
+            // 3. Instant Text / SQL / Code Snippet
+            if (payload.packetType === "SNIPPET") {
+                if (feedItems.some(i => i.id === payload.id)) return;
+
+                const item = {
+                    id: payload.id,
+                    kind: 'SNIPPET',
+                    subType: payload.subType || 'TEXT',
+                    content: payload.content,
+                    senderDevice: payload.senderDevice || 'Other Device',
+                    senderId: payload.senderId,
+                    createdAtMs: payload.timestamp || Date.now(),
+                    isNew: true
+                };
+
+                feedItems.unshift(item);
+                saveRoomHistory();
+                renderFeed();
+                playNotificationChime("receive");
+
+                const previewLine = item.content.trim().replace(/\s+/g, ' ').slice(0, 72);
+                triggerPremiumPopup({
+                    category: `NEW ${item.subType} RECEIVED`,
+                    title: `${item.subType} from ${item.senderDevice}`,
+                    subtitle: previewLine + (item.content.length > 72 ? "..." : ""),
+                    accent: "blue",
+                    icon: item.subType === "SQL" ? "database" : (item.subType === "CODE" ? "code-2" : "file-text"),
+                    actionLabel: "Copy Now",
+                    onAction: () => {
+                        copyTextReliable(item.content);
+                        triggerPremiumPopup({
+                            category: "COPIED",
+                            title: "Copied to Clipboard!",
+                            subtitle: "Ready to paste immediately.",
+                            accent: "emerald",
+                            icon: "clipboard-check"
+                        });
+                    }
+                });
+                return;
+            }
+
+            // 4. Chunked File Transfer Reassembly
+            if (payload.packetType === "FILE_CHUNK") {
+                const { transferId, chunkIndex, totalChunks, chunkData, fileName, fileSize, mimeType, subType, senderDevice, timestamp } = payload;
+
+                if (!incomingFileBuffers.has(transferId)) {
+                    incomingFileBuffers.set(transferId, {
+                        chunks: new Array(totalChunks),
+                        totalChunks,
+                        receivedCount: 0
+                    });
+                }
+
+                const buffer = incomingFileBuffers.get(transferId);
+                if (!buffer.chunks[chunkIndex]) {
+                    buffer.chunks[chunkIndex] = chunkData;
+                    buffer.receivedCount++;
+                }
+
+                const pct = Math.round((buffer.receivedCount / totalChunks) * 100);
+                updateTransferProgress(`Receiving ${fileName}...`, pct);
+
+                if (buffer.receivedCount === totalChunks) {
+                    const fullDataUrl = buffer.chunks.join('');
+                    incomingFileBuffers.delete(transferId);
+                    hideTransferProgress();
+
+                    if (!feedItems.some(i => i.id === transferId)) {
+                        const fileItem = {
+                            id: transferId,
+                            kind: 'FILE',
+                            subType: subType || 'FILE',
+                            fileName,
+                            fileSize,
+                            mimeType,
+                            fileData: fullDataUrl,
+                            senderDevice: senderDevice || 'Other Device',
+                            senderId: payload.senderId,
+                            createdAtMs: timestamp || Date.now(),
+                            isNew: true
+                        };
+                        feedItems.unshift(fileItem);
+                        saveRoomHistory();
+                        renderFeed();
+                        playNotificationChime("receive");
+
+                        triggerPremiumPopup({
+                            category: "NEW FILE RECEIVED",
+                            title: fileName,
+                            subtitle: `${formatBytes(fileSize || 0)} • From ${fileItem.senderDevice}`,
+                            accent: "emerald",
+                            icon: "file-down",
+                            actionLabel: "Download",
+                            onAction: () => triggerFileDownload(fullDataUrl, fileName)
+                        });
+                    }
+                }
+            }
+        }
+
+        // --- 6. Direct Room Join & Room Code Switching ---
+        window.joinRoomFromHome = function() {
+            const input = document.getElementById('direct-join-input');
+            const val = input.value.replace(/\D/g, '').trim();
+
+            if (val.length !== 6) {
+                triggerPremiumPopup({
+                    category: "INVALID CODE",
+                    title: "Enter 6-Digit Room Code",
+                    subtitle: "Type the 6 digits shown on your other device.",
+                    accent: "amber",
+                    icon: "hash"
+                });
+                input.focus();
+                return;
+            }
+
+            if (val === currentRoomCode) {
+                announceDevicePresence("DEVICE_JOINED");
+                triggerPremiumPopup({
+                    category: "ROOM ACTIVE",
+                    title: `Already in Room ${val}`,
+                    subtitle: "Both devices are synced on this code.",
+                    accent: "blue",
+                    icon: "check-circle-2"
+                });
+                input.value = '';
+                return;
+            }
+
+            switchToRoom(val);
+            input.value = '';
+        };
+
+        function switchToRoom(newCode) {
+            currentRoomCode = newCode;
+            try {
+                localStorage.setItem('quickdrop_active_room', currentRoomCode);
+            } catch (e) {}
+
+            // Immediately update UI digits
+            document.getElementById('display-room-code').textContent = currentRoomCode;
+            document.getElementById('empty-room-hint').textContent = currentRoomCode;
+
+            sessionStartMs = Date.now();
+            try {
+                localStorage.setItem(`quickdrop_session_start_${currentRoomCode}`, String(sessionStartMs));
+            } catch (e) {}
+
+            processedMsgIds.clear();
+            initSessionAndHistory();
+            connectAllTransports();
+            playNotificationChime("connect");
+
+            triggerPremiumPopup({
+                category: "DEVICE CONNECTED",
+                title: `Joined Room ${currentRoomCode}`,
+                subtitle: "100-Hour persistent sync session active.",
+                accent: "emerald",
+                icon: "plug-zap"
+            });
+        }
+
+        window.generateNewRoom = function() {
+            const freshCode = generateSixDigitCode();
+            switchToRoom(freshCode);
+        };
+
+        window.copyRoomCode = function() {
+            copyTextReliable(currentRoomCode);
+            triggerPremiumPopup({
+                category: "COPIED",
+                title: `Room Code ${currentRoomCode} Copied`,
+                subtitle: "Paste it into the Join box on your other device.",
+                accent: "blue",
+                icon: "copy"
+            });
+        };
+
+        // --- 7. Sending Snippets, Test Ping & Chunked Files ---
+        function detectContentType(text) {
+            if (selectedSnippetType !== 'AUTO') return selectedSnippetType;
+            const trimmed = text.trim();
+            const sqlRegex = /\b(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|JOIN|WHERE|GROUP\s+BY|ORDER\s+BY|HAVING|DECLARE|EXEC|PROCEDURE)\b/i;
+            if (sqlRegex.test(trimmed)) return 'SQL';
+            const codeRegex = /(\b(function|const|let|var|import|export|class|return|if|else|for|while|def|public|private|async|await)\b|[{};()=>[\]]{2,}|<\/?[a-z][\s\S]*>)/i;
+            if (codeRegex.test(trimmed)) return 'CODE';
+            return 'TEXT';
+        }
+
+        window.sendTextSnippet = async function() {
+            const input = document.getElementById('snippet-input');
+            const rawText = input.value;
+            if (!rawText || !rawText.trim()) {
+                triggerPremiumPopup({
+                    category: "EMPTY INPUT",
+                    title: "Nothing to Send",
+                    subtitle: "Type or paste SQL, code, or text first.",
+                    accent: "amber",
+                    icon: "alert-circle"
+                });
+                input.focus();
+                return;
+            }
+
+            const subType = detectContentType(rawText);
+            const itemId = "msg_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+            const now = Date.now();
+            processedMsgIds.add(itemId);
+
+            // Optimistic UI update
+            feedItems.unshift({
+                id: itemId,
+                kind: 'SNIPPET',
+                subType,
+                content: rawText,
+                senderDevice: deviceLabel,
+                senderId: clientId,
+                createdAtMs: now
+            });
+            saveRoomHistory();
+            renderFeed();
+
+            input.value = '';
+            input.focus();
+
+            await broadcastToRoom({
+                packetType: "SNIPPET",
+                id: itemId,
+                subType,
+                content: rawText,
+                timestamp: now
+            });
+
+            triggerPremiumPopup({
+                category: "SENT INSTANTLY",
+                title: `${subType} Delivered`,
+                subtitle: `Synced to Room ${currentRoomCode}`,
+                accent: "blue",
+                icon: "send"
+            });
+        };
+
+        window.sendTestPing = async function() {
+            const itemId = "ping_" + Date.now() + "_" + Math.random().toString(36).substring(2, 5);
+            const now = Date.now();
+            const pingSql = `SELECT * FROM users WHERE status = 'ACTIVE' LIMIT 10; -- Sent from ${deviceLabel} (Room ${currentRoomCode})`;
+            processedMsgIds.add(itemId);
+
+            feedItems.unshift({
+                id: itemId,
+                kind: 'SNIPPET',
+                subType: "SQL",
+                content: pingSql,
+                senderDevice: deviceLabel,
+                senderId: clientId,
+                createdAtMs: now
+            });
+            saveRoomHistory();
+            renderFeed();
+
+            await broadcastToRoom({
+                packetType: "SNIPPET",
+                id: itemId,
+                subType: "SQL",
+                content: pingSql,
+                timestamp: now
+            });
+
+            triggerPremiumPopup({
+                category: "TEST PING SENT",
+                title: "Sample SQL Query Sent!",
+                subtitle: "Check your other device for the pop-up.",
+                accent: "blue",
+                icon: "radio"
+            });
+        };
+
+        window.handleFileSelect = async function(event) {
+            const files = event.target.files;
+            if (!files || files.length === 0) return;
+
+            for (const file of files) {
+                if (file.size > MAX_FILE_SIZE) {
+                    triggerPremiumPopup({
+                        category: "SIZE LIMIT",
+                        title: "File Too Large",
+                        subtitle: `"${file.name}" exceeds the 5 MB limit.`,
+                        accent: "rose",
+                        icon: "alert-triangle"
+                    });
+                    continue;
+                }
+
+                try {
+                    const dataUrl = await readFileAsDataURL(file);
+                    const totalChunks = Math.max(1, Math.ceil(dataUrl.length / CHUNK_SIZE));
+                    const transferId = "file_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+                    const subType = getFileExtension(file.name);
+                    const now = Date.now();
+
+                    for (let i = 0; i < totalChunks; i++) {
+                        const chunkId = `${transferId}_c${i}`;
+                        processedMsgIds.add(chunkId);
+                        const chunkData = dataUrl.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+
+                        await broadcastToRoom({
+                            packetType: "FILE_CHUNK",
+                            id: chunkId,
+                            transferId,
+                            chunkIndex: i,
+                            totalChunks,
+                            chunkData,
+                            fileName: file.name,
+                            fileSize: file.size,
+                            mimeType: file.type || 'application/octet-stream',
+                            subType,
+                            timestamp: now
+                        });
+
+                        const pct = Math.round(((i + 1) / totalChunks) * 100);
+                        updateTransferProgress(`Sending ${file.name}...`, pct);
+                    }
+
+                    hideTransferProgress();
+
+                    feedItems.unshift({
+                        id: transferId,
+                        kind: 'FILE',
+                        subType,
+                        fileName: file.name,
+                        fileSize: file.size,
+                        mimeType: file.type || 'application/octet-stream',
+                        fileData: dataUrl,
+                        senderDevice: deviceLabel,
+                        senderId: clientId,
+                        createdAtMs: now
+                    });
+                    saveRoomHistory();
+                    renderFeed();
+
+                    triggerPremiumPopup({
+                        category: "FILE SENT",
+                        title: file.name,
+                        subtitle: `${formatBytes(file.size)} delivered to Room ${currentRoomCode}`,
+                        accent: "emerald",
+                        icon: "check-circle-2"
+                    });
+                } catch (err) {
+                    hideTransferProgress();
+                    console.error("File send error:", err);
+                }
+            }
+            event.target.value = '';
+        };
+
+        function readFileAsDataURL(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function getFileExtension(name) {
+            const parts = name.split('.');
+            return parts.length > 1 ? parts.pop().toUpperCase().slice(0, 6) : 'FILE';
+        }
+
+        function updateTransferProgress(label, pct) {
+            const box = document.getElementById('transfer-progress-box');
+            box.classList.remove('hidden');
+            document.getElementById('transfer-progress-label').textContent = label;
+            document.getElementById('transfer-progress-pct').textContent = `${pct}%`;
+            document.getElementById('transfer-progress-bar').style.width = `${pct}%`;
+        }
+
+        function hideTransferProgress() {
+            setTimeout(() => {
+                document.getElementById('transfer-progress-box').classList.add('hidden');
+            }, 600);
+        }
+
+        // --- 8. Render Live Shared Feed ---
+        function renderFeed() {
+            const container = document.getElementById('feed-container');
+            const emptyState = document.getElementById('empty-state');
+            const badge = document.getElementById('item-count-badge');
+
+            const filtered = feedItems.filter(item => {
+                if (currentFeedFilter === 'ALL') return true;
+                if (currentFeedFilter === 'CODE') return item.kind === 'SNIPPET';
+                if (currentFeedFilter === 'FILE') return item.kind === 'FILE';
+                return true;
+            });
+
+            badge.textContent = `${feedItems.length} ${feedItems.length === 1 ? 'item' : 'items'}`;
+
+            Array.from(container.children).forEach(child => {
+                if (child.id !== 'empty-state') child.remove();
+            });
+
+            if (filtered.length === 0) {
+                emptyState.classList.remove('hidden');
+                return;
+            }
+            emptyState.classList.add('hidden');
+
+            filtered.forEach(item => {
+                const card = document.createElement('div');
+                const flashClass = item.isNew ? 'animate-incoming' : 'bg-white';
+                item.isNew = false;
+
+                card.className = `rounded-xl border border-slate-200 overflow-hidden shadow-2xs transition hover:border-slate-300 ${flashClass}`;
+
+                const timeStr = formatTime(item.createdAtMs);
+                const isSelf = item.senderId === clientId;
+                const originLabel = isSelf ? `Sent from this ${item.senderDevice}` : `Received from ${item.senderDevice}`;
+
+                if (item.kind === 'SNIPPET') {
+                    const badgeStyle = getSubTypeBadgeStyle(item.subType);
+                    const isCodeLike = item.subType === 'SQL' || item.subType === 'CODE';
+                    const bodyBlock = isCodeLike
+                        ? `<pre class="p-4 bg-slate-900 text-slate-100 font-mono text-xs sm:text-sm overflow-x-auto leading-relaxed whitespace-pre-wrap break-words">${escapeHtml(item.content)}</pre>`
+                        : `<div class="p-4 bg-white text-slate-800 text-sm leading-relaxed whitespace-pre-wrap break-words">${escapeHtml(item.content)}</div>`;
+
+                    card.innerHTML = `
+                        <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold ${badgeStyle}">
+                                    ${escapeHtml(item.subType || 'TEXT')}
+                                </span>
+                                <span class="text-xs font-medium text-slate-500 truncate">${escapeHtml(originLabel)} • ${timeStr}</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <button
+                                    type="button"
+                                    onclick="copySnippetContent('${item.id}', this)"
+                                    class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold shadow-2xs transition"
+                                >
+                                    <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                                    <span>Copy</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onclick="deleteItem('${item.id}')"
+                                    title="Delete item"
+                                    class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-200/60 transition"
+                                >
+                                    <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                                </button>
+                            </div>
+                        </div>
+                        ${bodyBlock}
+                    `;
+                } else {
+                    const isImage = item.mimeType && item.mimeType.startsWith('image/') && item.fileData;
+                    const imagePreview = isImage
+                        ? `<div class="px-4 pt-3"><img src="${item.fileData}" alt="${escapeHtml(item.fileName)}" class="max-h-48 rounded-lg border border-slate-200 object-contain bg-slate-50" /></div>`
+                        : '';
+
+                    const downloadBtn = item.fileData
+                        ? `<button type="button" onclick="downloadFeedFile('${item.id}')" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold shadow-2xs transition"><i data-lucide="download" class="w-3.5 h-3.5"></i><span>Download</span></button>`
+                        : `<span class="text-xs text-slate-400 italic">Session file expired</span>`;
+
+                    card.innerHTML = `
+                        <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                    ${escapeHtml(item.subType || 'FILE')}
+                                </span>
+                                <span class="text-xs font-medium text-slate-500 truncate">${escapeHtml(originLabel)} • ${timeStr}</span>
+                            </div>
+                            <button
+                                type="button"
+                                onclick="deleteItem('${item.id}')"
+                                title="Delete item"
+                                class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-200/60 transition"
+                            >
+                                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                        ${imagePreview}
+                        <div class="p-4 flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                                    <i data-lucide="file-check" class="w-5 h-5"></i>
+                                </div>
+                                <div class="min-w-0">
+                                    <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(item.fileName)}</p>
+                                    <p class="text-xs text-slate-500">${formatBytes(item.fileSize || 0)}</p>
+                                </div>
+                            </div>
+                            <div class="shrink-0">${downloadBtn}</div>
+                        </div>
+                    `;
+                }
+
+                container.appendChild(card);
+            });
+
+            lucide.createIcons();
+        }
+
+        // --- 9. Item Actions, Clipboard & Helpers ---
+        window.copySnippetContent = function(itemId, btnElement) {
+            const item = feedItems.find(i => i.id === itemId);
+            if (!item || !item.content) return;
+
+            copyTextReliable(item.content);
+
+            const originalHTML = btnElement.innerHTML;
+            btnElement.classList.remove('bg-blue-600', 'hover:bg-blue-700');
+            btnElement.classList.add('bg-emerald-600');
+            btnElement.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5"></i><span>Copied!</span>`;
+            lucide.createIcons();
+
+            setTimeout(() => {
+                btnElement.classList.remove('bg-emerald-600');
+                btnElement.classList.add('bg-blue-600', 'hover:bg-blue-700');
+                btnElement.innerHTML = originalHTML;
+                lucide.createIcons();
+            }, 1800);
+        };
+
+        window.downloadFeedFile = function(itemId) {
+            const item = feedItems.find(i => i.id === itemId);
+            if (!item || !item.fileData) return;
+            triggerFileDownload(item.fileData, item.fileName);
+        };
+
+        function triggerFileDownload(dataUrl, fileName) {
+            const a = document.createElement('a');
+            a.href = dataUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        function copyTextReliable(text) {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).catch(() => fallbackExecCopy(text));
+            } else {
+                fallbackExecCopy(text);
+            }
+        }
+
+        function fallbackExecCopy(text) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try { document.execCommand('copy'); } catch (err) {}
+            document.body.removeChild(textarea);
+        }
+
+        window.pasteFromClipboard = async function() {
+            const input = document.getElementById('snippet-input');
+            try {
+                if (navigator.clipboard && navigator.clipboard.readText) {
+                    const text = await navigator.clipboard.readText();
+                    input.value = text;
+                    input.focus();
+                } else {
+                    input.focus();
+                }
+            } catch (e) {
+                input.focus();
+            }
+        };
+
+        window.clearSnippetInput = function() {
+            const input = document.getElementById('snippet-input');
+            input.value = '';
+            input.focus();
+        };
+
+        window.deleteItem = function(itemId) {
+            feedItems = feedItems.filter(i => i.id !== itemId);
+            saveRoomHistory();
+            renderFeed();
+        };
+
+        window.confirmClearFeed = function() {
+            if (feedItems.length === 0) {
+                triggerPremiumPopup({
+                    category: "FEED EMPTY",
+                    title: "Nothing to Clear",
+                    subtitle: "Your live shared feed is already empty.",
+                    accent: "blue",
+                    icon: "info"
+                });
+                return;
+            }
+            const modal = document.getElementById('confirm-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        };
+
+        window.closeConfirmModal = function() {
+            const modal = document.getElementById('confirm-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        };
+
+        window.executeClearFeed = function() {
+            closeConfirmModal();
+            feedItems = [];
+            saveRoomHistory();
+            renderFeed();
+            triggerPremiumPopup({
+                category: "CLEARED",
+                title: "Shared Feed Cleared",
+                subtitle: "Local feed history has been removed.",
+                accent: "blue",
+                icon: "trash-2"
+            });
+        };
+
+        // --- 10. Premium Spring-Animated Pop-Up Notifications & Web Audio Chime ---
+        function triggerPremiumPopup({ category = "UPDATE", title, subtitle, accent = "blue", icon = "bell", actionLabel = null, onAction = null }) {
+            const stack = document.getElementById('popup-stack');
+            if (!stack) return;
+
+            while (stack.children.length >= 3) {
+                stack.removeChild(stack.firstChild);
+            }
+
+            const themes = {
+                blue: {
+                    ring: "border-blue-200 shadow-blue-950/10",
+                    iconBg: "bg-blue-600 text-white shadow-blue-600/25",
+                    badge: "text-blue-700 bg-blue-50 border-blue-200",
+                    bar: "bg-blue-600",
+                    btn: "bg-blue-600 hover:bg-blue-700 text-white"
+                },
+                emerald: {
+                    ring: "border-emerald-200 shadow-emerald-950/10",
+                    iconBg: "bg-emerald-600 text-white shadow-emerald-600/25",
+                    badge: "text-emerald-700 bg-emerald-50 border-emerald-200",
+                    bar: "bg-emerald-600",
+                    btn: "bg-emerald-600 hover:bg-emerald-700 text-white"
+                },
+                amber: {
+                    ring: "border-amber-200 shadow-amber-950/10",
+                    iconBg: "bg-amber-500 text-white shadow-amber-500/25",
+                    badge: "text-amber-800 bg-amber-50 border-amber-200",
+                    bar: "bg-amber-500",
+                    btn: "bg-amber-600 hover:bg-amber-700 text-white"
+                },
+                rose: {
+                    ring: "border-rose-200 shadow-rose-950/10",
+                    iconBg: "bg-rose-600 text-white shadow-rose-600/25",
+                    badge: "text-rose-700 bg-rose-50 border-rose-200",
+                    bar: "bg-rose-600",
+                    btn: "bg-rose-600 hover:bg-rose-700 text-white"
+                }
+            };
+            const t = themes[accent] || themes.blue;
+
+            const card = document.createElement('div');
+            card.className = `pointer-events-auto relative overflow-hidden rounded-2xl bg-white/95 backdrop-blur-xl border ${t.ring} shadow-xl p-4 popup-enter`;
+
+            card.innerHTML = `
+                <div class="flex items-start gap-3.5">
+                    <div class="w-10 h-10 rounded-xl ${t.iconBg} shadow-md flex items-center justify-center shrink-0 mt-0.5">
+                        <i data-lucide="${escapeHtml(icon)}" class="w-5 h-5"></i>
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold tracking-wider uppercase border ${t.badge}">
+                                ${escapeHtml(category)}
+                            </span>
+                            <button type="button" class="popup-close-btn p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition">
+                                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                        <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(title)}</p>
+                        ${subtitle ? `<p class="text-xs text-slate-500 mt-0.5 line-clamp-2 leading-relaxed">${escapeHtml(subtitle)}</p>` : ''}
+                        ${actionLabel ? `
+                            <div class="mt-2.5 flex items-center gap-2">
+                                <button type="button" class="popup-action-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold ${t.btn} shadow-2xs active:scale-95 transition">
+                                    <span>${escapeHtml(actionLabel)}</span>
+                                </button>
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+                <div class="absolute bottom-0 left-0 h-1 ${t.bar} popup-timer-bar"></div>
+            `;
+
+            stack.appendChild(card);
+            lucide.createIcons();
+
+            const dismissCard = () => {
+                if (card.dataset.dismissed) return;
+                card.dataset.dismissed = "true";
+                card.classList.remove('popup-enter');
+                card.classList.add('popup-exit');
+                setTimeout(() => card.remove(), 280);
+            };
+
+            card.querySelector('.popup-close-btn').addEventListener('click', dismissCard);
+
+            if (actionLabel && typeof onAction === 'function') {
+                card.querySelector('.popup-action-btn').addEventListener('click', () => {
+                    onAction();
+                    dismissCard();
+                });
+            }
+
+            setTimeout(dismissCard, 5000);
+        }
+
+        window.toggleSound = function() {
+            soundEnabled = !soundEnabled;
+            try {
+                localStorage.setItem('quickdrop_sound', String(soundEnabled));
+            } catch (e) {}
+            updateSoundIcon();
+            if (soundEnabled) playNotificationChime("connect");
+        };
+
+        function updateSoundIcon() {
+            const iconEl = document.getElementById('sound-icon');
+            if (!iconEl) return;
+            iconEl.setAttribute('data-lucide', soundEnabled ? 'volume-2' : 'volume-x');
+            iconEl.className = soundEnabled ? 'w-4 h-4 text-blue-600' : 'w-4 h-4 text-slate-400';
+            lucide.createIcons();
+        }
+
+        function playNotificationChime(mode = "receive") {
+            if (!soundEnabled) return;
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const now = ctx.currentTime;
+
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+
+                if (mode === "connect") {
+                    osc.frequency.setValueAtTime(587.33, now);
+                    osc.frequency.setValueAtTime(880.00, now + 0.09);
+                } else {
+                    osc.frequency.setValueAtTime(783.99, now);
+                    osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.14);
+                }
+
+                gain.gain.setValueAtTime(0.08, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now);
+                osc.stop(now + 0.25);
+            } catch (e) {}
+        }
+
+        window.setSnippetType = function(type) {
+            selectedSnippetType = type;
+            document.querySelectorAll('.type-btn').forEach(btn => {
+                btn.className = "type-btn px-2 py-1 rounded-md font-medium text-slate-600 hover:text-slate-900 transition";
+            });
+            document.getElementById(`type-${type}`).className = "type-btn px-2 py-1 rounded-md font-bold bg-white text-blue-600 shadow-2xs transition";
+        };
+
+        window.setFeedFilter = function(filter) {
+            currentFeedFilter = filter;
+            document.querySelectorAll('.filter-btn').forEach(btn => {
+                btn.className = "filter-btn px-2.5 py-1 rounded-md font-medium text-slate-600 transition";
+            });
+            document.getElementById(`filter-${filter}`).className = "filter-btn px-2.5 py-1 rounded-md font-bold bg-white text-slate-900 shadow-2xs transition";
+            renderFeed();
+        };
+
+        function getSubTypeBadgeStyle(subType) {
+            switch (subType) {
+                case 'SQL':
+                    return 'bg-amber-100 text-amber-800 border border-amber-200';
+                case 'CODE':
+                    return 'bg-blue-100 text-blue-800 border border-blue-200';
+                default:
+                    return 'bg-slate-200 text-slate-800 border border-slate-300';
+            }
+        }
+
+        function formatTime(ms) {
+            return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+
+        function formatBytes(bytes) {
+            if (bytes === 0) return '0 B';
+            const k = 1024;
+            const sizes = ['B', 'KB', 'MB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        // Keyboard shortcuts & numeric input sanitization
+        document.getElementById('snippet-input').addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                sendTextSnippet();
+            }
+        });
+
+        const joinInputEl = document.getElementById('direct-join-input');
+        joinInputEl.addEventListener('input', () => {
+            joinInputEl.value = joinInputEl.value.replace(/\D/g, '').slice(0, 6);
+        });
+        joinInputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                joinRoomFromHome();
+            }
+        });
+
+        // Drag and Drop Listeners
+        const dropZone = document.getElementById('drop-zone');
+        ['dragenter', 'dragover'].forEach(evtName => {
+            dropZone.addEventListener(evtName, (e) => {
+                e.preventDefault();
+                dropZone.classList.add('border-blue-500', 'bg-blue-50/70');
+            });
+        });
+        ['dragleave', 'drop'].forEach(evtName => {
+            dropZone.addEventListener(evtName, (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-blue-500', 'bg-blue-50/70');
+            });
+        });
+        dropZone.addEventListener('drop', (e) => {
+            if (e.dataTransfer && e.dataTransfer.files) {
+                handleFileSelect({ target: { files: e.dataTransfer.files } });
+            }
+        });
+
+        // Boot QuickDrop
+        initSessionAndHistory();
+        connectAllTransports();
+    </script>
+</body>
+</html>
